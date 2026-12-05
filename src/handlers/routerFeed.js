@@ -81,6 +81,11 @@ export async function handleRouterFeedAPI(request, env, sys) {
         id: srv.id,
         name: srv.name,
         server_group: srv.server_group || '',
+        region: srv.region || '',
+        tags: srv.tags || '',
+        is_hidden: String(srv.is_hidden || '0') === '1',
+        ip_v4: m ? String(m.ip_v4 || '0') : '0',
+        ip_v6: m ? String(m.ip_v6 || '0') : '0',
         online,
         timestamp: ts,
         reset_day: Number(srv.reset_day) || 1,
@@ -105,6 +110,7 @@ export async function handleRouterFeedAPI(request, env, sys) {
   const sinceMs = Number(url.searchParams.get('since_ms') || 0);
   const rawServers = await getAllServers(env.DB, true);
   const historyByServer = {};
+  const historyById = {};
   await Promise.all(rawServers.map(async (srv) => {
     try {
       const rows = await getMetricsHistory(env.DB, srv.id, historyHours, PING_HISTORY_COLUMNS, srv);
@@ -112,6 +118,7 @@ export async function handleRouterFeedAPI(request, env, sys) {
         const filtered = sinceMs > 0 ? rows.filter(r => Number(r.timestamp) > sinceMs) : rows;
         if (filtered.length > 0) {
           historyByServer[srv.name] = filtered;
+          historyById[srv.id] = filtered;
         }
       }
     } catch (_) {
@@ -120,7 +127,7 @@ export async function handleRouterFeedAPI(request, env, sys) {
   }));
 
   return createSuccessResponse(
-    { ...basePayload, history: historyByServer },
+    { ...basePayload, history: historyByServer, history_by_id: historyById },
     { 'X-Lite-Cache': cacheHit ? 'HIT' : 'MISS' }
   );
 }
