@@ -33,12 +33,15 @@ class FakeWebSocket {
   }
 }
 
-test('frontend WebSocket closes at its lifetime limit without reconnecting', async () => {
+test('frontend WebSocket closes at its lifetime limit without reconnecting', async (t) => {
   const vite = await createServer({
+    // SSR loading does not need the development certificate or HMR server.
+    configFile: false,
     appType: 'custom',
     logLevel: 'silent',
-    server: { middlewareMode: true }
+    server: { middlewareMode: true, hmr: false }
   })
+  t.after(() => vite.close())
   const { createLiveSocket, normalizeLiveSocketTimeoutMinutes } = await vite.ssrLoadModule('/src/frontend/utils/api.js')
   const originalWindow = globalThis.window
   const originalLocalStorage = globalThis.localStorage
@@ -112,6 +115,5 @@ test('frontend WebSocket closes at its lifetime limit without reconnecting', asy
     globalThis.WebSocket = originalWebSocket
     globalThis.setTimeout = originalSetTimeout
     globalThis.clearTimeout = originalClearTimeout
-    await vite.close()
   }
 })
