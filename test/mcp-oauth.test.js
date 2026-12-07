@@ -3,7 +3,9 @@ import test, { after } from 'node:test';
 import { Miniflare } from 'miniflare';
 
 import worker from '../src/index.js';
+import { initDatabase } from '../src/database/schema.js';
 import { clearAllCaches } from '../src/utils/cache.js';
+import { saveSiteOptions } from '../src/utils/settings.js';
 import {
   clearHarnessCaches,
   createApiToken,
@@ -474,4 +476,83 @@ test('Confidential OAuth client (client_secret_basic) requires matching client_s
   assert.equal(toolsRes.status, 200);
   const toolsJson = await toolsRes.json();
   assert.equal(toolsJson.result.tools.length, 22);
+});
+
+test('MCP OAuth endpoints return 404 when MCP_OAUTH_ENABLED is false', async () => {
+  const disabledEnv = { ...env, MCP_OAUTH_ENABLED: 'false' };
+
+  for (const path of [
+    '/.well-known/oauth-authorization-server',
+    '/.well-known/oauth-protected-resource/mcp',
+    '/oauth/register',
+    '/oauth/authorize'
+  ]) {
+    const res = await worker.fetch(new Request(`${ORIGIN}${path}`), disabledEnv, ctx);
+    assert.equal(res.status, 404, `expected 404 for ${path}`);
+  }
+});
+
+test('OAuth /oauth/authorize POST enforces Turnstile when turnstile_login_enabled is true', async (t) => {
+  await initDatabase(db);
+  await saveSiteOptions(db, {
+    turnstile_login_enabled: 'true',
+    turnstile_secret_key: 'test-turnstile-secret'
+  });
+  clearAllCaches();
+  t.after(async () => {
+    await saveSiteOptions(db, {
+      turnstile_login_enabled: 'false',
+      turnstile_secret_key: ''
+    });
+    clearAllCaches();
+  });
+
+  const redirectUri = 'https://example.com/oauth/cb';
+  const dcrRes = await worker.fetch(new Request(`${ORIGIN}/oauth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      client_name: 'Turnstile Gate Test Client',
+      redirect_uris: [redirectUri],
+      token_endpoint_auth_method: 'none'
+    })
+  }), env, ctx);
+  assert.equal(dcrRes.status, 201);
+  const dcr = await dcrRes.json();
+
+  const verifier = 'turnstile_gate_verifier_123456789012345678901234567890';
+  const challenge = await sha256Base64Url(verifier);
+  const authUrl = `${ORIGIN}/oauth/authorize?${new URLSearchParams({
+    response_type: 'code',
+    client_id: dcr.client_id,
+    redirect_uri: redirectUri,
+    code_challenge: challenge,
+    code_challenge_method: 'S256',
+    scope: 'mcp:full',
+    resource: `${ORIGIN}/mcp`,
+    state: 'st_turnstile'
+  }).toString()}`;
+
+  const consentRes = await worker.fetch(new Request(authUrl), env, ctx);
+  assert.equal(consentRes.status, 200);
+  const consentHtml = await consentRes.text();
+  const hidden = extractHiddenInputs(consentHtml);
+  const csrfCookie = extractCookieHeader(consentRes.headers.get('Set-Cookie'));
+
+  const postRes = await worker.fetch(new Request(`${ORIGIN}/oauth/authorize`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      Cookie: csrfCookie
+    },
+    body: new URLSearchParams({
+      ...hidden,
+      username: 'admin',
+      password: env.API_SECRET,
+      granted_scope: 'full',
+      decision: 'approve'
+    }).toString()
+  }), env, ctx);
+
+  assert.equal(postRes.status, 403);
 });

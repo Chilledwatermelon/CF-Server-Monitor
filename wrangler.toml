@@ -11,6 +11,9 @@ routes = [
   { pattern = "tz.danh.cn", custom_domain = true }
 ]
 
+[vars]
+MCP_OAUTH_ENABLED = "false"
+
 [observability]
 enabled = true
 head_sampling_rate = 1

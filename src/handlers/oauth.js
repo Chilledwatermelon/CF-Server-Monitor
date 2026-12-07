@@ -15,6 +15,7 @@
 //   - Preserves Cloudflare Free Plan efficiency (0 D1 writes on discovery/DCR/refresh, 120s cache on MCP auth).
 
 import { validateCredentials } from '../middleware/auth.js';
+import { verifyTurnstileToken } from '../utils/common.js';
 import { isValidJwtSecret, loadSiteSettings } from '../utils/settings.js';
 import {
   constantTimeSecretMatch,
@@ -899,6 +900,17 @@ async function handleAuthorizeEndpoint(request, env, sys) {
     return renderErrorHtml('请求过于频繁 (429)', '管理员密码错误次数过多，请 15 分钟后再试。', 429);
   }
 
+  const turnstileEnabled = sys && (sys.turnstile_enabled === 'true' || sys.turnstile_enabled === true);
+  const turnstileLoginEnabled = sys && (sys.turnstile_login_enabled === 'true' || sys.turnstile_login_enabled === true);
+  if (turnstileEnabled || turnstileLoginEnabled) {
+    const turnstileToken = String(rawParams['cf-turnstile-response'] || request.headers.get('X-Turnstile-Token') || '').trim();
+    const turnstileSecretKey = (sys && sys.turnstile_secret_key) || '';
+    const isTurnstileVerified = await verifyTurnstileToken(turnstileToken, turnstileSecretKey);
+    if (!isTurnstileVerified) {
+      return renderErrorHtml('人机验证失败 (403)', '当前站点已启用 Turnstile 登录验证，无法跳过验证进行 OAuth 密码授权。', 403);
+    }
+  }
+
   const username = String(rawParams.username || '').trim();
   const password = String(rawParams.password || '');
   const credResult = await validateCredentials(username, password, env, sys);
@@ -1186,6 +1198,10 @@ async function handleRevokeEndpoint(request, env, sys) {
 }
 
 export async function handleOAuthRequest(request, env, sys = null) {
+  if (String(env?.MCP_OAUTH_ENABLED ?? '').trim().toLowerCase() === 'false') {
+    return oauthErrorJson('access_denied', 'OAuth endpoints are disabled on this instance', 404);
+  }
+
   const url = new URL(request.url);
   const path = url.pathname;
 
